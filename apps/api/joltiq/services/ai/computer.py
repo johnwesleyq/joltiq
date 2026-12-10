@@ -11,6 +11,7 @@ The local fixture is a scripted, clearly labelled stand-in for tests/demos (live
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -125,9 +126,18 @@ class Turn:
 
 
 def uses_legacy_tool(model: str) -> bool:
-    """Claude 5.5+ (and the toolset compatibility list) take the toolset; older 4.x ids take the legacy tool."""
-    m = model.lower()
-    return any(t in m for t in ("-4-", "-4.", "claude-3"))
+    """Claude 5.2/5.5+ take `computer_toolset_20260801`; Claude 4.x, 5 and 5.1 ids take `computer_20251124`.
+
+    Per Anthropic's computer-use docs, `computer_20251124` covers Fable/Mythos 5 and 5.1, Opus/Sonnet 5, and Opus/Sonnet 4.x.
+    """
+    m = model.lower().split("/")[-1]
+    if "claude-3" in m:
+        return True
+    hit = re.search(r"claude-[a-z]+-(\d+)(?:[-.](\d{1,2}))?(?=$|[-@:.]\d{8}|@|-v\d|:)", m)
+    if not hit:
+        return False  # unknown ids default to the current toolset
+    major, minor = int(hit.group(1)), int(hit.group(2) or 0)
+    return major < 5 or (major == 5 and minor < 2)
 
 
 def _openai_context(messages: list[dict]) -> list[dict[str, Any]]:
