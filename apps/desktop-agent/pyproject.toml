@@ -8,6 +8,8 @@ dependencies = ["httpx>=0.27", "cryptography>=43"]
 [project.optional-dependencies]
 # Real screen/input control. Not needed for --simulate.
 desktop = ["mss>=9.0", "pynput>=1.7.7", "Pillow>=10.4"]
+# Native macOS driver (joltiq_agent.mac)
+mac = ["pyobjc-framework-Quartz>=10.3", "pyobjc-framework-Cocoa>=10.3", "pyobjc-framework-ApplicationServices>=10.3", "rumps>=0.4", "Pillow>=10.4"]
 
 [project.scripts]
 joltiq-agent = "joltiq_agent.__main__:main"
