@@ -40,7 +40,15 @@ function Invoke-CheckedDotnet([string]$Operation, [string[]]$Arguments, [string]
 }
 
 function Invoke-CheckedPowerShell([string]$Operation, [string[]]$Arguments, [string]$LogName) {
-  $result = Invoke-JoltIqNativeCommand -FilePath "powershell.exe" -Arguments (@("-NoProfile", "-ExecutionPolicy", "Bypass") + $Arguments)
+  # Windows PowerShell 5.1 started from PowerShell 7 inherits pwsh's PSModulePath and then cannot auto-load its own
+  # built-in modules (e.g. Get-FileHash). Clear it for the child so 5.1 rebuilds its default module path.
+  $savedModulePath = $env:PSModulePath
+  Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+  try {
+    $result = Invoke-JoltIqNativeCommand -FilePath "powershell.exe" -Arguments (@("-NoProfile", "-ExecutionPolicy", "Bypass") + $Arguments)
+  } finally {
+    $env:PSModulePath = $savedModulePath
+  }
   $output = @($result.Output)
   $output | Tee-Object -FilePath (Join-Path $logs $LogName) | ForEach-Object { Write-Host $_ }
   Assert-JoltIqCommandSucceeded -ExitCode $result.ExitCode -Operation $Operation

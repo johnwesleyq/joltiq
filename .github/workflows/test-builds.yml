@@ -34,6 +34,10 @@ jobs:
         run: pytest -q tests
       - name: Native layer imports on real macOS
         run: python -c "import joltiq_agent.mac as m; p=m.MacPlatform(); print(p.displays()); print(m.permissions())"
+      - name: Real screenshot through the Mac driver (no clicks)
+        run: python -m joltiq_agent selftest --out selftest.png && test -s selftest.png
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-selftest-screenshot, path: apps/desktop-agent/selftest.png, retention-days: 7 }
       - name: Build JoltIQ Companion.app
         run: |
           pyinstaller --noconfirm --windowed --name "JoltIQ Companion" --osx-bundle-identifier io.joltiq.companion \
