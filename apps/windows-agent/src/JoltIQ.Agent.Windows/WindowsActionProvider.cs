@@ -465,6 +465,14 @@ public sealed class WindowsActionProvider : IActionProvider
             responding = HasRespondingWindow(name);
             if (!responding) await Task.Delay(100, ct);
         } while (!responding && DateTime.UtcNow < settleDeadline);
+        if (responding)
+        {
+            // One answered probe is not enough: an app can show its window and hang immediately afterwards.
+            // Require the window to still answer after a short stability interval before calling the restart safe.
+            var stability = TimeSpan.FromMilliseconds(Math.Min(750d, Math.Max(200d, _restartSettle.TotalMilliseconds / 2d)));
+            await Task.Delay(stability, ct);
+            responding = HasRespondingWindow(name);
+        }
         return RestartResult(responding, wasRunning, closeRequested, !wasRunning, wasRunning, responding,
             responding ? null : "application started but no responding main window appeared");
     }

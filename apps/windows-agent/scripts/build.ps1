@@ -40,7 +40,15 @@ function Invoke-CheckedDotnet([string]$Operation, [string[]]$Arguments, [string]
 }
 
 function Invoke-CheckedPowerShell([string]$Operation, [string[]]$Arguments, [string]$LogName) {
-  $result = Invoke-JoltIqNativeCommand -FilePath "powershell.exe" -Arguments (@("-NoProfile", "-ExecutionPolicy", "Bypass") + $Arguments)
+  # Windows PowerShell 5.1 started from PowerShell 7 inherits pwsh's PSModulePath and then cannot auto-load its own
+  # built-in modules (e.g. Get-FileHash). Clear it for the child so 5.1 rebuilds its default module path.
+  $savedModulePath = $env:PSModulePath
+  Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+  try {
+    $result = Invoke-JoltIqNativeCommand -FilePath "powershell.exe" -Arguments (@("-NoProfile", "-ExecutionPolicy", "Bypass") + $Arguments)
+  } finally {
+    $env:PSModulePath = $savedModulePath
+  }
   $output = @($result.Output)
   $output | Tee-Object -FilePath (Join-Path $logs $LogName) | ForEach-Object { Write-Host $_ }
   Assert-JoltIqCommandSucceeded -ExitCode $result.ExitCode -Operation $Operation
@@ -86,6 +94,9 @@ if ($Sign) {
 }
 
 Write-Host "== MSI (WiX v5)" -ForegroundColor Cyan
+# WiX's incremental build keeps the previous version's intermediates in obj/; a second build with a different
+# ProductVersion then skips linking and fails to copy the new MSI. Always link the installer from scratch.
+foreach ($stale in @("$root\installer\obj", "$root\installer\bin")) { if (Test-Path $stale) { Remove-Item -Recurse -Force $stale } }
 Invoke-CheckedDotnet "build MSI" @("build", "$root\installer\JoltIQ.Installer.wixproj", "-c", "Release", "-warnaserror", "-p:ProductVersion=$Version", "-p:PublishDir=$out\publish\", "-p:Distribution=$Distribution", "-o", $out, "--nologo") "build-msi.log"
 $msis = @(Get-ChildItem $out -Filter *.msi)
 if ($msis.Count -ne 1) { throw "Expected exactly one MSI in $out; found $($msis.Count)." }

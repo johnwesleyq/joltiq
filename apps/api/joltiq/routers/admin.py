@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import timedelta
 
@@ -47,7 +48,7 @@ from .common import page_params, paginate
 router = APIRouter(tags=["admin"])
 
 # ======================= Models / AI =======================
-PROVIDERS = ["openai", "anthropic", "gemini", "ollama", "local_fixture"]
+PROVIDERS = ["openai", "anthropic", "gemini", "custom", "ollama", "local_fixture"]
 
 
 def ser_provider(c: ModelProviderConfig, db: Session) -> dict:
@@ -104,6 +105,9 @@ class ProviderIn(BaseModel):
 @router.patch("/admin/models/{provider}")
 def update_provider(provider: str, body: ProviderIn, ctx: Ctx = Depends(perm("models.manage"))):
     c = _cfg(ctx.db, ctx.org_id, provider)
+    base = (body.models or {}).get("base_url")
+    if base is not None and base and not re.fullmatch(r"https?://[^\s]{3,500}", base.strip()):
+        raise AppError("API base URL must start with http:// or https://", code="validation_error")
     if body.api_key:
         if c.credential_id:
             old = ctx.db.get(Credential, c.credential_id)
@@ -146,12 +150,21 @@ def test_provider(provider: str, ctx: Ctx = Depends(perm("models.manage"))):
             ok, detail = False, f"Ollama connection failed: {type(e).__name__}"
         c.last_test_at, c.last_test_ok, c.last_test_error = utcnow(), ok, None if ok else detail
         return {"ok": ok, "detail": detail}
+    if provider == "custom":
+        base, model = (c.models or {}).get("base_url"), (c.models or {}).get("default")
+        if not c.enabled or not base or not model:
+            c.last_test_ok, c.last_test_error = False, "Enable it and set the API base URL and model first"
+            return {"ok": False, "detail": c.last_test_error}
+        custom_key = provider_credentials(ctx.db, ctx.org_id, provider, require_tenant_data_approval=False) or ""
+        ok, detail = test_connectivity(provider, custom_key, model, base_url=base)
+        c.last_test_at, c.last_test_ok, c.last_test_error = utcnow(), ok, None if ok else detail
+        return {"ok": ok, "detail": detail}
     key = provider_credentials(ctx.db, ctx.org_id, provider, require_tenant_data_approval=False) if c.enabled else None
     if not key:
         c.last_test_ok, c.last_test_error = False, "Provider is disabled or has no API key"
         return {"ok": False, "detail": c.last_test_error}
     model = (c.models or {}).get("default") or DEFAULT_MODELS[provider]["default"]
-    ok, detail = test_connectivity(provider, key, model)
+    ok, detail = test_connectivity(provider, key, model, base_url=(c.models or {}).get("base_url"))
     c.last_test_at, c.last_test_ok, c.last_test_error = utcnow(), ok, None if ok else detail
     return {"ok": ok, "detail": detail}
 

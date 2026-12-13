@@ -66,13 +66,15 @@ def test(iid: uuid.UUID, ctx: Ctx = Depends(perm("integrations.manage"))):
 @router.post("/{iid}/sync")
 def sync(iid: uuid.UUID, ctx: Ctx = Depends(perm("integrations.manage"))):
     i = svc.get(ctx.db, iid)
-    if i.kind != "freshdesk":
+    if i.kind not in ("freshdesk", "zendesk", "mailbox"):
         raise AppError("This integration does not pull data", code="not_supported")
     if i.status != "connected":
         raise AppError("Test the connection successfully before syncing", code="not_connected")
     from ..models import utcnow
 
-    sj = svc.queue_sync(ctx.db, i, "pull", "tickets", None, {}, f"fd-pull:{i.id}:{utcnow().strftime('%Y%m%d%H%M')}")
+    prefix = {"freshdesk": "fd", "zendesk": "zd", "mailbox": "mail"}[i.kind]
+    sj = svc.queue_sync(ctx.db, i, "pull", "mail" if i.kind == "mailbox" else "tickets", None, {},
+                        f"{prefix}-pull:{i.id}:manual:{utcnow().strftime('%Y%m%d%H%M%S%f')}")
     return {"queued": sj is not None, "sync_job_id": str(sj.id) if sj else None}
 
 
@@ -193,3 +195,37 @@ async def inbound_email(iid: uuid.UUID, request: Request, db: Session = Depends(
     if len(raw) > 10 * 1024 * 1024:
         raise AppError("message too large", code="too_large")
     return svc.ingest_email(db, i.org_id, raw)
+
+
+# ---------------- mailbox sign-in (Gmail / Microsoft 365) ----------------
+@router.post("/{iid}/mailbox/oauth/start")
+def mailbox_oauth_start(iid: uuid.UUID, ctx: Ctx = Depends(perm("integrations.manage"))):
+    from ..services import mailbox
+
+    i = svc.get(ctx.db, iid)
+    if i.kind != "mailbox":
+        raise AppError("Not a mailbox integration", code="not_supported")
+    return {"url": mailbox.oauth_start(i), "redirect_uri": mailbox.redirect_uri()}
+
+
+@router.get("/mailbox/oauth/callback")
+def mailbox_oauth_callback(state: str = "", code: str = "", error: str = "", db: Session = Depends(get_raw_session)):
+    """The provider redirects the admin's browser here. The signed, expiring state names the org and integration."""
+    from fastapi.responses import RedirectResponse
+
+    from ..config import get_settings
+    from ..services import mailbox
+
+    web = get_settings().web_origin.rstrip("/")
+    data = mailbox.verify_state(state)
+    if error or not code:
+        return RedirectResponse(f"{web}/admin/integrations?mailbox_error={error or 'cancelled'}", status_code=302)
+    set_tenant(db, uuid.UUID(data["o"]))
+    i = db.get(Integration, uuid.UUID(data["i"]))
+    if not i or str(i.org_id) != data["o"] or i.kind != "mailbox":
+        raise Unauthorized("Unknown mailbox")
+    mailbox.oauth_finish(db, i, code)
+    res = svc.test(db, i)
+    db.commit()
+    flag = "mailbox_connected=1" if res["ok"] else f"mailbox_error={res['detail'][:120]}"
+    return RedirectResponse(f"{web}/admin/integrations?{flag}", status_code=302)

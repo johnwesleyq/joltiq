@@ -91,8 +91,9 @@ def test_freshdesk_connect_test_pull_push_and_idempotency(owner):
 
 def test_extension_points_are_not_faked(owner):
     cat = owner.get("/api/v1/integrations/catalog").json()
-    assert "zendesk" in [e["kind"] for e in cat["extension_points"]]
-    r = owner.post("/api/v1/integrations", json={"kind": "zendesk", "name": "zd", "config": {}})
+    assert "servicenow" in [e["kind"] for e in cat["extension_points"]]
+    assert "zendesk" in cat["implemented"] and "mailbox" in cat["implemented"]
+    r = owner.post("/api/v1/integrations", json={"kind": "servicenow", "name": "sn", "config": {}})
     assert r.status_code == 501 and r.json()["error"]["code"] == "integration_not_implemented"
 
 

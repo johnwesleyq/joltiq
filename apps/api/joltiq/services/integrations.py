@@ -6,7 +6,10 @@ Implemented adapters
   * generic_webhook  — outbound signed JSON webhooks (HMAC-SHA256 `x-joltiq-signature: v1=<hex>` over `ts.body`).
   * generic_rest     — inbound ticket creation via API key (`POST /api/v1/integrations/inbound/{id}/tickets`).
   * email_intake     — inbound email (RFC 5322) → ticket / comment via `POST /api/v1/integrations/email/inbound`.
-Extension points (documented, NOT implemented — never shown as working): zendesk, servicenow, jira_sm, halopsa,
+  * zendesk          — Zendesk Support API v2 (Basic auth `email/token:API_TOKEN`): GET /api/v2/users/me.json (test),
+                       incremental cursor export (pull), PUT /api/v2/tickets/{id}.json (comment + status push).
+  * mailbox          — shared support inbox (Gmail API / Microsoft Graph with OAuth, or IMAP+SMTP): see services/mailbox.py.
+Extension points (documented, NOT implemented — never shown as working): servicenow, jira_sm, halopsa,
 connectwise, intune, ninjaone, datto, m365, google_workspace. See docs/api/integrations.md.
   * slack            — approval alerts through an encrypted incoming webhook or bot token.
   * teams            — approval alerts through an encrypted Teams/Power Automate webhook.
@@ -36,8 +39,8 @@ from . import audit
 from . import tickets as ticket_svc
 from .jobs import enqueue, handler
 
-IMPLEMENTED = {"freshdesk", "generic_webhook", "generic_rest", "email_intake", "slack", "teams"}
-EXTENSION_POINTS = {"zendesk", "servicenow", "jira_service_management", "halopsa", "connectwise", "intune", "ninjaone", "datto",
+IMPLEMENTED = {"freshdesk", "zendesk", "mailbox", "generic_webhook", "generic_rest", "email_intake", "slack", "teams"}
+EXTENSION_POINTS = {"servicenow", "jira_service_management", "halopsa", "connectwise", "intune", "ninjaone", "datto",
                     "microsoft_365", "google_workspace"}
 FRESHDESK_STATUS_TO_JQ = {2: TS.OPEN, 3: TS.AWAITING_CUSTOMER, 4: TS.RESOLVED, 5: TS.CLOSED}
 JQ_TO_FRESHDESK = {TS.RESOLVED: 4, TS.CLOSED: 5, TS.AWAITING_CUSTOMER: 3, TS.OPEN: 2, TS.IN_PROGRESS: 2, TS.ESCALATED: 2}
@@ -107,7 +110,62 @@ class Freshdesk:
         return self._r("PUT", f"/api/v2/tickets/{tid}", json={"status": status})
 
 
+# ---------------- Zendesk adapter ----------------
+ZENDESK_STATUS_TO_JQ = {"new": TS.OPEN, "open": TS.OPEN, "hold": TS.OPEN, "pending": TS.AWAITING_CUSTOMER,
+                        "solved": TS.RESOLVED, "closed": TS.CLOSED}
+# Zendesk closes solved tickets itself; "closed" cannot be set through the API, so CLOSED maps to "solved".
+JQ_TO_ZENDESK = {TS.RESOLVED: "solved", TS.CLOSED: "solved", TS.AWAITING_CUSTOMER: "pending", TS.OPEN: "open",
+                 TS.IN_PROGRESS: "open", TS.ESCALATED: "open"}
+
+
+class Zendesk:
+    def __init__(self, subdomain: str, agent_email: str, api_token: str, transport: httpx.BaseTransport | None = None,
+                 base_url: str | None = None):
+        if not base_url:
+            if not re.fullmatch(r"[a-z0-9-]{1,63}", subdomain or ""):
+                raise AppError("Zendesk subdomain must be e.g. 'acme' for acme.zendesk.com", code="validation_error")
+            base_url = f"https://{subdomain}.zendesk.com"
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+", agent_email or ""):
+            raise AppError("Enter the Zendesk agent email that owns the API token", code="validation_error")
+        auth = base64.b64encode(f"{agent_email}/token:{api_token}".encode()).decode()
+        self.c = httpx.Client(base_url=base_url, headers={"authorization": f"Basic {auth}", "content-type": "application/json"},
+                              timeout=20, transport=transport)
+
+    def _r(self, method: str, path: str, **kw) -> Any:
+        r = self.c.request(method, path, **kw)
+        if r.status_code == 429:
+            raise Unavailable(f"Zendesk rate limited (retry after {r.headers.get('retry-after', '?')}s)", code="integration_rate_limited")
+        if r.status_code >= 400:
+            raise Unavailable(f"Zendesk HTTP {r.status_code}: {r.text[:200]}", code="integration_error")
+        return r.json() if r.content else None
+
+    def me(self) -> dict:
+        u = self._r("GET", "/api/v2/users/me.json")["user"]
+        if not u.get("id") or u.get("role") == "end-user":
+            raise Unavailable("Zendesk credentials are not an agent or admin (check the email and API token)", code="integration_error")
+        return u
+
+    def tickets_page(self, cursor: str | None, start_time: int) -> dict:
+        params: dict[str, Any] = {"cursor": cursor} if cursor else {"start_time": start_time}
+        return self._r("GET", "/api/v2/incremental/tickets/cursor.json", params=params)
+
+    def get_ticket(self, tid: str) -> dict:
+        return self._r("GET", f"/api/v2/tickets/{tid}.json")["ticket"]
+
+    def add_comment(self, tid: str, body: str, public: bool) -> dict:
+        return self._r("PUT", f"/api/v2/tickets/{tid}.json", json={"ticket": {"comment": {"body": body, "public": public}}})
+
+    def set_status(self, tid: str, status: str) -> dict:
+        return self._r("PUT", f"/api/v2/tickets/{tid}.json", json={"ticket": {"status": status}})
+
+
 _TRANSPORT_OVERRIDE: dict[str, httpx.BaseTransport] = {}  # tests inject a labelled fake transport here
+
+
+def zendesk_for(db: Session, integ: Integration) -> Zendesk:
+    return Zendesk(integ.config.get("subdomain", ""), integ.config.get("email", ""), secret_of(db, integ),
+                   transport=_TRANSPORT_OVERRIDE.get("zendesk"),
+                   base_url=integ.config.get("base_url_override") if get_settings().env != "production" else None)
 
 
 def freshdesk_for(db: Session, integ: Integration) -> Freshdesk:
@@ -142,8 +200,14 @@ def connect(db: Session, org_id, *, kind: str, name: str, config: dict, secret: 
         if not packed_secret:
             raise AppError("Provide a Teams incoming-webhook or Power Automate workflow URL", code="validation_error")
         secret = packed_secret
+    elif kind == "mailbox":
+        from . import mailbox
+
+        clean, secret = mailbox.clean_config(config, secret)
     else:
         clean = _clean_config(kind, config)
+        if kind in ("freshdesk", "zendesk") and not secret:
+            raise AppError("Enter the API key / token", code="validation_error")
     integ = Integration(org_id=org_id, kind=kind, name=name, config=clean, scopes=scopes, status="disconnected")
     db.add(integ)
     db.flush()
@@ -159,6 +223,7 @@ def connect(db: Session, org_id, *, kind: str, name: str, config: dict, secret: 
 
 def _clean_config(kind: str, cfg: dict) -> dict:
     allowed = {"freshdesk": {"domain", "sync_direction", "push_notes", "push_status", "base_url_override"},
+               "zendesk": {"subdomain", "email", "push_notes", "push_status", "backfill_days", "base_url_override"},
                "generic_webhook": {"url", "categories"}, "generic_rest": {"default_priority"}, "email_intake": {"address"}}[kind]
     out = {k: v for k, v in (cfg or {}).items() if k in allowed}
     if kind == "generic_webhook":
@@ -177,6 +242,16 @@ def test(db: Session, integ: Integration) -> dict:
         if integ.kind == "freshdesk":
             me = freshdesk_for(db, integ).me()
             res = {"ok": True, "detail": f"authenticated as agent {me.get('id')}"}
+        elif integ.kind == "zendesk":
+            me = zendesk_for(db, integ).me()
+            res = {"ok": True, "detail": f"authenticated as {me.get('role')} {me.get('email') or me.get('id')}"}
+        elif integ.kind == "mailbox":
+            from . import mailbox
+
+            addr = mailbox.backend(db, integ).whoami()
+            if addr and not integ.config.get("address"):
+                integ.config = {**integ.config, "address": addr}
+            res = {"ok": True, "detail": f"connected to {addr}"}
         elif integ.kind == "generic_webhook":
             from .notifications import _deliver_webhook  # noqa: F401 - ensures handler registered
             r = httpx.post(integ.config["url"], json={"type": "joltiq.test", "id": uuid.uuid4().hex}, timeout=10)
@@ -250,6 +325,18 @@ def _run_sync(db: Session, payload: dict) -> None:
                     sj.conflict = {"remote_status": remote.get("status"), "remote_updated_at": remote.get("updated_at"), "wanted": sj.request["status"]}
                     return
                 sj.response = fd.set_status(sj.request["external_id"], sj.request["status"])
+        elif integ.kind == "zendesk":
+            zd = zendesk_for(db, integ)
+            if sj.direction == "pull":
+                sj.response = _pull_zendesk(db, integ, zd)
+            elif sj.entity == "note":
+                sj.response = {"ok": bool(zd.add_comment(sj.request["external_id"], sj.request["body"], not sj.request.get("private", True)))}
+            elif sj.entity == "status":
+                sj.response = {"ok": bool(zd.set_status(sj.request["external_id"], sj.request["status"]))}
+        elif integ.kind == "mailbox":
+            from . import mailbox
+
+            sj.response = mailbox.poll(db, integ) if sj.direction == "pull" else mailbox.send_for_job(db, integ, sj.request)
         sj.status, sj.error = "ok", None
         integ.last_sync_at = utcnow()
     except Exception as e:
@@ -293,9 +380,48 @@ def _pull_freshdesk(db: Session, integ: Integration, fd: Freshdesk) -> dict:
     return {"created": created, "updated": updated, "cursor": newest}
 
 
+def _pull_zendesk(db: Session, integ: Integration, zd: Zendesk) -> dict:
+    created = updated = 0
+    cursor = integ.sync_cursor
+    start = int((utcnow() - timedelta(days=int(integ.config.get("backfill_days") or 30))).timestamp())
+    for _ in range(10):
+        page = zd.tickets_page(cursor, start)
+        for zt in page.get("tickets", []):
+            if zt.get("status") == "deleted":
+                continue
+            ref = f"zendesk:{zt['id']}"
+            t = db.execute(select(Ticket).where(Ticket.external_ref == ref)).scalar_one_or_none()
+            if t is None:
+                prio = zt.get("priority") if zt.get("priority") in ("low", "normal", "high", "urgent") else "normal"
+                ticket_svc.create(db, integ.org_id, subject=zt.get("subject") or "(no subject)", description=zt.get("description") or "",
+                                  priority=prio, source="integration", actor_kind="integration", external_ref=ref)
+                created += 1
+            else:
+                want = ZENDESK_STATUS_TO_JQ.get(str(zt.get("status")))
+                if want and t.status != want and want in ticket_svc.TRANSITIONS.get(TS(t.status), set()):
+                    try:
+                        ticket_svc.transition(db, t, want, actor_kind="integration", reason="updated in Zendesk", force_close_reason="closed in Zendesk")
+                        updated += 1
+                    except AppError:
+                        pass
+        cursor = page.get("after_cursor") or cursor
+        if page.get("end_of_stream", True):
+            break
+    integ.sync_cursor = cursor
+    return {"created": created, "updated": updated, "cursor": cursor}
+
+
 def on_ticket_event(db: Session, t: Ticket, kind: str, data: dict) -> None:
     """Push JoltIQ changes back to the source system (idempotent keys)."""
-    if not t.external_ref or not t.external_ref.startswith("freshdesk:"):
+    if not t.external_ref:
+        return
+    if t.external_ref.startswith("zendesk:"):
+        _push_zendesk(db, t, kind, data)
+        return
+    if t.external_ref.startswith("mail:"):
+        _push_mail(db, t, kind, data)
+        return
+    if not t.external_ref.startswith("freshdesk:"):
         return
     ext = t.external_ref.split(":", 1)[1]
     for integ in db.execute(select(Integration).where(Integration.kind == "freshdesk", Integration.status == "connected")).scalars():
@@ -307,11 +433,36 @@ def on_ticket_event(db: Session, t: Ticket, kind: str, data: dict) -> None:
                        f"fd-status:{t.id}:{data['to']}:{utcnow().isoformat(timespec='seconds')}")
 
 
+def _push_zendesk(db: Session, t: Ticket, kind: str, data: dict) -> None:
+    ext = (t.external_ref or "").split(":", 1)[1]
+    for integ in db.execute(select(Integration).where(Integration.kind == "zendesk", Integration.status == "connected")).scalars():
+        if kind == "comment" and integ.config.get("push_notes", True):
+            queue_sync(db, integ, "push", "note", str(t.id), {"external_id": ext, "body": data["body"], "private": data.get("internal", True)},
+                       f"zd-note:{data['comment_id']}")
+        if kind == "status" and integ.config.get("push_status", True) and data["to"] in JQ_TO_ZENDESK:
+            queue_sync(db, integ, "push", "status", str(t.id), {"external_id": ext, "status": JQ_TO_ZENDESK[data["to"]]},
+                       f"zd-status:{t.id}:{data['to']}:{utcnow().isoformat(timespec='seconds')}")
+
+
+def _push_mail(db: Session, t: Ticket, kind: str, data: dict) -> None:
+    """Email public replies to the customer from the mailbox the ticket arrived in. Internal notes never leave."""
+    if kind != "comment" or data.get("internal", True):
+        return
+    parts = (t.external_ref or "").split(":", 2)
+    try:
+        integ = db.get(Integration, uuid.UUID(parts[1]))
+    except (ValueError, IndexError):
+        return
+    if not integ or integ.kind != "mailbox" or integ.status != "connected":
+        return
+    queue_sync(db, integ, "push", "email", str(t.id), {"ticket_id": str(t.id), "body": data["body"]}, f"mail-reply:{data['comment_id']}")
+
+
 # ---------------- email intake ----------------
 TICKET_TAG = re.compile(r"\[#(\d{3,10})\]")
 
 
-def ingest_email(db: Session, org_id, raw: bytes) -> dict:
+def ingest_email(db: Session, org_id, raw: bytes, mailbox: Integration | None = None) -> dict:
     msg = email.message_from_bytes(raw, _class=email.message.EmailMessage, policy=email.policy.default)  # type: ignore[arg-type]
     subject = str(msg.get("subject") or "(no subject)")[:300]
     sender = email.utils.parseaddr(str(msg.get("from") or ""))[1].lower()
@@ -330,11 +481,13 @@ def ingest_email(db: Session, org_id, raw: bytes) -> dict:
     m = TICKET_TAG.search(subject)
     if m:
         t = db.execute(select(Ticket).where(Ticket.number == int(m.group(1)))).scalar_one_or_none()
-        if t and ((user and t.requester_id == user.id) or (contact and t.customer_id == contact.customer_id)):
+        mail_sender = t.external_ref.split(":", 2)[2] if t and t.external_ref and t.external_ref.startswith("mail:") and t.external_ref.count(":") >= 2 else None
+        if t and ((user and t.requester_id == user.id) or (contact and t.customer_id == contact.customer_id) or (mail_sender and mail_sender == sender)):
             c = ticket_svc.comment(db, t, body, author_id=user.id if user else None, author_kind="user" if user else "integration")
             return {"action": "comment", "ticket_id": str(t.id), "comment_id": str(c.id)}
     t = ticket_svc.create(db, org_id, subject=subject, description=f"{body}\n\n— via email from {sender}", source="email",
-                          customer_id=contact.customer_id if contact else None, requester_id=user.id if user else None, actor_kind="integration")
+                          customer_id=contact.customer_id if contact else None, requester_id=user.id if user else None, actor_kind="integration",
+                          external_ref=f"mail:{mailbox.id}:{sender}"[:200] if mailbox and sender else None)
     return {"action": "created", "ticket_id": str(t.id), "number": t.number, "known_sender": bool(user or contact)}
 
 
@@ -345,6 +498,7 @@ def ser(i: Integration, db: Session) -> dict:
             "credential": {"fingerprint": c.fingerprint, "rotated_at": c.rotated_at.isoformat() if c.rotated_at else None} if c and not c.revoked_at else None,
             "last_test_at": i.last_test_at.isoformat() if i.last_test_at else None, "last_test_result": i.last_test_result,
             "last_sync_at": i.last_sync_at.isoformat() if i.last_sync_at else None, "sync_cursor": i.sync_cursor,
+            **({"mailbox": __import__("joltiq.services.mailbox", fromlist=["ser_extra"]).ser_extra(i)} if i.kind == "mailbox" else {}),
             "history": [{"id": str(j.id), "direction": j.direction, "entity": j.entity, "status": j.status, "attempts": j.attempts,
                          "error": j.error, "conflict": j.conflict, "at": j.created_at.isoformat()} for j in jobs]}
 

@@ -7,9 +7,17 @@ This Python package is a **non-production protocol/reference client** for macOS 
 
 ## Platform status
 
-The production Windows screen/input layer is implemented in `apps/windows-agent` with native desktop capture, UI Automation target checks, bounded `SendInput`, Guide overlay, durable screenshot evidence and STOP handling. It is packaged only after its capability manifest passes the Windows build gate.
-
-This Python package does not implement or replace that native layer. Do not ship it as a Windows or macOS control driver. The future macOS driver must implement the same protocol and acceptance properties using native macOS permissions/APIs; it is not provided here.
+* **Windows:** production driver in `apps/windows-agent` (native capture, UI Automation guards, bounded `SendInput`, Guide overlay, STOP).
+* **macOS (new, needs on-device acceptance testing):** `joltiq_agent/mac.py` + `joltiq_agent/companion.py`.
+  - `companion.py` holds every safety rule (consent to session and to the exact goal + Guide/Fix mode, local policy, frame
+    generation + layout-hash binding, journal-before-upload, STOP) and is unit-tested on any OS (`tests/test_companion.py`).
+  - `mac.py` is the thin native layer: `screencapture` per display stitched into one scaled frame, Quartz `CGEvent` mouse and
+    keyboard input, `osascript` consent dialogs (default button = Decline, auto-declines after 2 minutes), a menu-bar
+    indicator with **Stop** and the global STOP hotkey **ctrl+option+cmd+S**, and a click-through Guide highlight window.
+  - Install on a Mac: double-click `scripts/install-mac-agent.command`, then `joltiq-agent permissions`, `selftest`,
+    `enroll`, `run`.
+  - Not yet done for macOS: signed/notarized `.app` bundle and installer, auto-update, Keychain storage of the device key
+    (it uses a user-only 0600 file today), and the acceptance matrix on real macOS versions.
 
 Any additional platform adapter must:
 * require both support-session consent and the exact signed per-run `computer_use.begin` Guide/Fix grant;

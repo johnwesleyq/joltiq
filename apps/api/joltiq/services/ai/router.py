@@ -23,7 +23,7 @@ T = TypeVar("T", bound=BaseModel)
 
 TASKS = ["intent", "clarify", "retrieval", "diagnosis", "candidate_selection", "research", "planning", "vision", "tool_selection",
          "verification_analysis", "article_drafting", "summary", "chat", "guidance", "guidance_feedback", "computer_use"]
-DEFAULT_ORDER = ["ollama", "anthropic", "openai", "gemini"]
+DEFAULT_ORDER = ["ollama", "anthropic", "openai", "gemini", "custom"]
 TASK_TIER = {"planning": "planning", "diagnosis": "planning", "guidance": "planning", "vision": "vision", "computer_use": "computer_use"}
 
 
@@ -47,6 +47,14 @@ def available_providers(db: Session, org_id: uuid.UUID, task: str) -> list[tuple
             out.append((prov, model, cfg, None))
             continue
         key = provider_credentials(db, org_id, prov, require_tenant_data_approval=True)
+        if prov == "custom":
+            # Local OpenAI-compatible servers (LM Studio, vLLM) may need no key; a base URL and model are required.
+            if cfg is None or not cfg.enabled or not cfg.approved_for_tenant_data or not (cfg.models or {}).get("base_url"):
+                continue
+            model = (cfg.models or {}).get(task) or (cfg.models or {}).get(TASK_TIER.get(task, "default")) or (cfg.models or {}).get("default")
+            if model:
+                out.append((prov, model, cfg, key or ""))
+            continue
         if cfg is None or not key:
             continue
         model = (cfg.models or {}).get(task) or (cfg.models or {}).get(TASK_TIER.get(task, "default")) or \
@@ -84,7 +92,7 @@ def call(db: Session, org_id: uuid.UUID, task: str, *, system: str, messages: li
     schema = json_schema(output)
     errors: list[str] = []
     for prov, model, cfg, key in candidates:
-        client = build(prov, key, timeout=(cfg.timeout_seconds if cfg else 60))
+        client = build(prov, key, timeout=(cfg.timeout_seconds if cfg else 60), base_url=(cfg.models or {}).get("base_url") if cfg else None)
         if client is None:
             continue
         attempts = 1 + (cfg.max_retries if cfg else 0)
@@ -145,7 +153,8 @@ def computer_turn(db: Session, org_id: uuid.UUID, *, system: str, messages: list
                           code="computer_use_not_configured")
     errors: list[str] = []
     for prov, model, cfg, key in candidates:
-        client = computer.build(prov, key, timeout=max(60, cfg.timeout_seconds if cfg else 120))
+        client = computer.build(prov, key, timeout=max(60, cfg.timeout_seconds if cfg else 120),
+                                base_url=(cfg.models or {}).get("base_url") if cfg else None)
         if client is None:
             continue
         for attempt in range(1 + (cfg.max_retries if cfg else 0)):
