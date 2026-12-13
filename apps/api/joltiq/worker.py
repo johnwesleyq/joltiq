@@ -46,8 +46,14 @@ def schedule_tick() -> None:
         for org in db.execute(select(Organization).where(Organization.status == "active")).scalars():
             enqueue(db, "approvals.expire", {}, org_id=org.id, dedupe_key=f"exp:{org.id}:{minute}")
             enqueue(db, "retention.apply", {}, org_id=org.id, dedupe_key=f"ret:{org.id}:{now.strftime('%Y%m%d')}")
-        for integ in db.execute(select(Integration).where(Integration.kind == "freshdesk", Integration.status == "connected")).scalars():
-            integrations.queue_sync(db, integ, "pull", "tickets", None, {}, f"fd-pull:{integ.id}:{now.strftime('%Y%m%d%H')}{now.minute // 10}")
+        ten = f"{now.strftime('%Y%m%d%H')}{now.minute // 10}"
+        for integ in db.execute(select(Integration).where(Integration.kind.in_(("freshdesk", "zendesk", "mailbox")),
+                                                          Integration.status == "connected")).scalars():
+            if integ.kind == "mailbox":  # new mail is checked every minute
+                integrations.queue_sync(db, integ, "pull", "mail", None, {}, f"mail-pull:{integ.id}:{minute}")
+            else:
+                prefix = "fd" if integ.kind == "freshdesk" else "zd"
+                integrations.queue_sync(db, integ, "pull", "tickets", None, {}, f"{prefix}-pull:{integ.id}:{ten}")
         _ = hour
 
 
