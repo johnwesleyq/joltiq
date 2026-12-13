@@ -13,7 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "apps" / "api"))
 
-from joltiq.services.ai import computer as c  # noqa: E402
+from joltiq.services.ai import computer as c
 
 
 @pytest.mark.parametrize("model,legacy", [
@@ -78,3 +78,33 @@ def test_legacy_request_converts_transcript(monkeypatch):
     assert sent[0]["content"][0] == {"type": "tool_use", "id": "tu_1", "name": "computer", "input": {"action": "screenshot"}}
     assert "toolset_name" not in sent[1]["content"][0]
     assert t.tool_uses[0].name == "type" and t.tool_uses[0].input == {"text": "hi"}
+
+
+def test_openai_compatible_computer_any_provider(monkeypatch):
+    seen = _capture(monkeypatch, {"model": "llama-4-vision", "usage": {"prompt_tokens": 9, "completion_tokens": 4},
+                                  "choices": [{"message": {"content": '```json\n{"narration": "Open Start", "action": "left_click", "params": {"coordinate": [12, 790]}}\n```'}}]})
+    cu = c.build("custom", "", base_url="http://localhost:1234/v1/")
+    history = [{"role": "user", "content": [{"type": "text", "text": "GOAL: open Start"},
+                                            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]}]
+    t = cu.turn(model="llama-4-vision", system="s", messages=history, display={"width": 1280, "height": 800})
+    assert seen["url"] == "http://localhost:1234/v1/chat/completions"
+    assert "authorization" not in seen["headers"]  # local server, no key
+    img = seen["body"]["messages"][1]["content"][1]
+    assert img["image_url"]["url"].startswith("data:image/png;base64,QUJD")
+    assert "finish" in seen["body"]["messages"][0]["content"]  # control actions are described to the model
+    assert t.tool_uses[0].name == "left_click" and t.tool_uses[0].computer and t.provider == "custom"
+
+
+def test_gemini_uses_openai_compatible_endpoint(monkeypatch):
+    seen = _capture(monkeypatch, {"choices": [{"message": {"content": '{"narration":"done","action":"finish","params":{"success":true,"summary":"ok"}}'}}]})
+    t = c.build("gemini", "gk").turn(model="gemini-2.5-flash", system="s", messages=[{"role": "user", "content": "go"}],
+                                     display={"width": 1280, "height": 800})
+    assert seen["url"].startswith("https://generativelanguage.googleapis.com/v1beta/openai/")
+    assert seen["headers"]["authorization"] == "Bearer gk"
+    assert t.tool_uses[0].name == "finish" and not t.tool_uses[0].computer
+
+
+def test_unknown_action_rejected(monkeypatch):
+    _capture(monkeypatch, {"choices": [{"message": {"content": '{"narration":"x","action":"rm_rf","params":{}}'}}]})
+    with pytest.raises(c.ProviderError):
+        c.build("custom", "k", base_url="https://api.example.com/v1").turn(model="m", system="s", messages=[], display={"width": 10, "height": 10})

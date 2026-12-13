@@ -18,7 +18,16 @@ import time
 
 import Quartz  # type: ignore[import-not-found]
 from AppKit import (  # type: ignore[import-not-found]
-    NSApplication, NSBackingStoreBuffered, NSColor, NSEvent, NSFont, NSMakeRect, NSScreen, NSTextField, NSView, NSWindow,
+    NSApplication,
+    NSBackingStoreBuffered,
+    NSColor,
+    NSEvent,
+    NSFont,
+    NSMakeRect,
+    NSScreen,
+    NSTextField,
+    NSView,
+    NSWindow,
 )
 from PIL import Image
 from PyObjCTools import AppHelper  # type: ignore[import-not-found]
@@ -69,7 +78,10 @@ def permissions() -> dict[str, bool]:
 
 
 def request_permissions() -> dict[str, bool]:
-    from ApplicationServices import AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt  # type: ignore
+    from ApplicationServices import (  # type: ignore
+        AXIsProcessTrustedWithOptions,
+        kAXTrustedCheckOptionPrompt,
+    )
     Quartz.CGRequestScreenCaptureAccess()
     AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True})
     return permissions()
@@ -200,7 +212,7 @@ class MacPlatform:
         return float(loc.x), float(loc.y)
 
     def open_url(self, url: str) -> bool:
-        return subprocess.run(["/usr/bin/open", url], timeout=15).returncode == 0
+        return subprocess.run(["/usr/bin/open", url], timeout=15, check=False).returncode == 0
 
     # ---------- UI ----------
     def ask(self, title: str, text: str, ok: str = "Allow", cancel: str = "Decline") -> bool:
@@ -208,7 +220,7 @@ class MacPlatform:
         script = (f"display dialog {_osa_quote(text)} with title {_osa_quote(title)} "
                   f"buttons {{{_osa_quote(cancel)}, {_osa_quote(ok)}}} default button {_osa_quote(cancel)} "
                   f"cancel button {_osa_quote(cancel)} with icon caution giving up after 120")
-        r = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True)
+        r = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, check=False)
         return r.returncode == 0 and f"button returned:{ok}" in r.stdout and "gave up:true" not in r.stdout
 
     def show_indicator(self, text: str) -> None:

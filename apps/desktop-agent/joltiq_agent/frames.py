@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
@@ -66,8 +66,8 @@ class FrameError(Exception):
 
 def layout_hash(displays: tuple[Display, ...] | list[Display]) -> str:
     canon = sorted(
-        ([d.id, round(d.left, 2), round(d.top, 2), round(d.width, 2), round(d.height, 2), round(d.scale, 3), d.primary]
-         for d in displays))
+        [d.id, round(d.left, 2), round(d.top, 2), round(d.width, 2), round(d.height, 2), round(d.scale, 3), d.primary]
+         for d in displays)
     return hashlib.sha256(json.dumps(canon, separators=(",", ":")).encode()).hexdigest()
 
 

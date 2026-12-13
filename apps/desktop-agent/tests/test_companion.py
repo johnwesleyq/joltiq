@@ -5,7 +5,6 @@ import threading
 from pathlib import Path
 
 import pytest
-
 from joltiq_agent.companion import Companion, parse_combo
 from joltiq_agent.frames import Display, Frame, layout_hash
 
@@ -152,7 +151,7 @@ def test_guide_mode_has_no_input(setup):
 
 
 def test_mode_mismatch_refused(setup):
-    comp, p, c = setup
+    comp, _p, c = setup
     _consent(comp, mode="guide")
     comp.execute(_cmd("c1", "screen.capture", mode="fix"))
     assert _result(c, "c1")["status"] == "rejected"

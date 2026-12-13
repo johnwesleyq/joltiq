@@ -131,7 +131,7 @@ class Companion:
         while True:
             try:
                 self.tick()
-            except Exception as e:  # keep the companion alive; the server times out stuck commands
+            except Exception as e:  # noqa: BLE001 - keep the companion alive; the server times out stuck commands
                 log.warning("poll failed: %s", e)
                 time.sleep(5)
             time.sleep(interval)
@@ -221,13 +221,13 @@ class Companion:
         for rid, v in list(self.runs.items()):
             try:
                 self.client.request("POST", f"/computer-use/{rid}/stop")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - best effort, reported in the log
                 log.warning("stop run failed: %s", e)
             self.runs[rid] = {**v, "accepted": False}
         for sid in [s for s, ok in self.sessions.items() if ok]:
             try:
                 self.client.request("POST", f"/sessions/{sid}/stop")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - best effort, reported in the log
                 log.warning("stop session failed: %s", e)
             self.sessions[sid] = False
         self.p.clear_guide()
@@ -371,7 +371,7 @@ class Companion:
             if not e.get("uploaded"):
                 try:
                     self._upload(cid)
-                except Exception as ex:
+                except Exception as ex:  # noqa: BLE001 - retried on next start
                     log.warning("journal flush failed for %s: %s", cid, ex)
 
 

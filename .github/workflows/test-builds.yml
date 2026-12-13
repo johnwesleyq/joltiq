@@ -1,0 +1,71 @@
+name: Test builds (Mac app + Windows installer)
+
+# Unsigned builds for testing. Download them from the run's "Artifacts" section.
+# Signed/notarized releases still go through windows-release.yml (and need certificates).
+on:
+  push:
+    branches: ["claude/**", "main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r apps/api/requirements.lock && pip install -e apps/api && pip install -e "apps/desktop-agent" pytest
+      - run: pytest -q tests/unit --rootdir tests/unit
+      - run: pytest -q apps/desktop-agent/tests
+
+  mac-app:
+    runs-on: macos-14
+    timeout-minutes: 30
+    defaults: { run: { working-directory: apps/desktop-agent } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install ".[mac]" pyinstaller pytest
+      - name: Safety tests on macOS
+        run: pytest -q tests
+      - name: Native layer imports on real macOS
+        run: python -c "import joltiq_agent.mac as m; p=m.MacPlatform(); print(p.displays()); print(m.permissions())"
+      - name: Build JoltIQ Companion.app
+        run: |
+          pyinstaller --noconfirm --windowed --name "JoltIQ Companion" --osx-bundle-identifier io.joltiq.companion \
+            --collect-submodules joltiq_agent --hidden-import rumps packaging/launcher.py
+          APP="dist/JoltIQ Companion.app"
+          /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string 'JoltIQ shows consent and approval dialogs.'" "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          ditto -c -k --keepParent "$APP" "dist/JoltIQ-Companion-macOS.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JoltIQ-Companion-macOS
+          path: apps/desktop-agent/dist/JoltIQ-Companion-macOS.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults: { run: { working-directory: apps/windows-agent } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: "8.0.x" }
+      - name: Build and test (unsigned, internal)
+        shell: pwsh
+        run: ./scripts/build.ps1 -Version 1.1.0 -Distribution Internal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JoltIQ-Companion-Windows
+          path: |
+            apps/windows-agent/artifacts/*.msi
+            apps/windows-agent/artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30

@@ -426,32 +426,118 @@ class OllamaComputer:
             decision = json.loads(raw.get("message", {}).get("content") or "")
         except (ValueError, TypeError) as e:
             raise ProviderError("ollama returned invalid structured output", retryable=False) from e
-        name = decision.get("action")
-        params = decision.get("params")
-        narration = str(decision.get("narration") or "").strip()
-        if name not in OLLAMA_ACTIONS:
-            raise ProviderError(f"ollama returned unsupported action: {name}", retryable=False)
-        if not isinstance(params, dict):
-            raise ProviderError("ollama returned invalid action parameters", retryable=False)
-        tool_id = f"toolu_ollama_{uuid.uuid4().hex}"
-        computer = name in COMPUTER_NAMES
-        block = {"type": "tool_use", "id": tool_id, "name": name, "input": params}
-        if computer:
-            block["toolset_name"] = "computer"
-        return Turn(
-            narration,
-            [ToolUse(tool_id, name, params, computer)],
-            [{"type": "text", "text": narration}, block],
-            int(raw.get("prompt_eval_count") or 0),
-            int(raw.get("eval_count") or 0),
-            str(raw.get("model") or model),
-            self.name,
-            True,
-            int((time.perf_counter() - t0) * 1000),
-        )
+        return _decision_turn(self.name, decision, int(raw.get("prompt_eval_count") or 0), int(raw.get("eval_count") or 0),
+                              str(raw.get("model") or model), t0)
 
 
-def build(provider: str, key: str | None, timeout: int = 120):
+def _decision_turn(provider: str, decision: dict, tokens_in: int, tokens_out: int, model: str, t0: float) -> Turn:
+    """Turn one JSON {narration, action, params} decision into the normalized computer-use Turn."""
+    if not isinstance(decision, dict):
+        raise ProviderError(f"{provider} returned invalid structured output", retryable=False)
+    name = decision.get("action")
+    params = decision.get("params")
+    narration = str(decision.get("narration") or "").strip()
+    if name not in OLLAMA_ACTIONS:
+        raise ProviderError(f"{provider} returned unsupported action: {name}", retryable=False)
+    if not isinstance(params, dict):
+        raise ProviderError(f"{provider} returned invalid action parameters", retryable=False)
+    tool_id = f"toolu_{provider}_{uuid.uuid4().hex}"
+    computer = name in COMPUTER_NAMES
+    block = {"type": "tool_use", "id": tool_id, "name": name, "input": params}
+    if computer:
+        block["toolset_name"] = "computer"
+    return Turn(narration, [ToolUse(tool_id, name, params, computer)], [{"type": "text", "text": narration}, block],
+                tokens_in, tokens_out, model, provider, True, int((time.perf_counter() - t0) * 1000))
+
+
+ACTION_GUIDE = (
+    "Actions and params (coordinates are screenshot pixels):\n"
+    "screenshot {} | left_click/right_click/middle_click/double_click/triple_click {coordinate:[x,y], text?: modifier keys} | "
+    "left_click_drag {start_coordinate:[x,y], coordinate:[x,y]} | mouse_move {coordinate:[x,y]} | left_mouse_down {} | left_mouse_up {} | "
+    "scroll {coordinate:[x,y], scroll_direction:up|down|left|right, scroll_amount:1-10} | type {text} | key {text: e.g. \"Return\" or \"ctrl+s\"} | "
+    "hold_key {text, duration} | wait {duration: seconds} | cursor_position {}."
+)
+
+
+def _control_guide() -> str:
+    lines = []
+    for t in CONTROL_TOOLS:
+        props = (t.get("parameters") or t.get("input_schema") or {}).get("properties", {})
+        lines.append(f"{t['name']} {{{', '.join(props)}}}: {str(t.get('description', ''))[:220]}")
+    return "Control actions:\n" + "\n".join(lines)
+
+
+def _openai_messages(messages: list[dict]) -> list[dict]:
+    out = []
+    for m in messages:
+        o = _ollama_message(m)
+        imgs = o.pop("images", None)
+        if imgs and o["role"] == "user":
+            o["content"] = [{"type": "text", "text": o["content"] or "Current screen:"}] + \
+                [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b}"}} for b in imgs[-2:]]
+        out.append(o)
+    return out
+
+
+class OpenAICompatComputer:
+    """Computer use through ANY OpenAI-compatible chat API with a vision model (Gemini, OpenRouter, Groq, Mistral, xAI,
+    DeepSeek, Together, Azure OpenAI, LM Studio, vLLM...). The model picks one normalized action as JSON per turn;
+    JoltIQ's server and device policy validate and execute it exactly as for Claude or OpenAI."""
+
+    live = True
+
+    def __init__(self, name: str, base_url: str, key: str, timeout: int = 120):
+        self.name, self.base_url, self.key, self.timeout = name, base_url.rstrip("/"), key, timeout
+
+    def turn(self, *, model: str, system: str, messages: list[dict], display: dict[str, int], max_tokens: int = 2048) -> Turn:
+        prompt = (system + f"\n\nThe screen is {int(display['width'])}x{int(display['height'])} pixels. Choose exactly ONE next action. "
+                  f"Allowed action names: {', '.join(OLLAMA_ACTIONS)}.\n{ACTION_GUIDE}\n{_control_guide()}\n"
+                  'Reply with ONLY a JSON object: {"narration": "<one short sentence>", "action": "<name>", "params": {...}}')
+        body: dict[str, Any] = {"model": model, "temperature": 0, "max_tokens": min(max_tokens, 1024),
+                                "response_format": {"type": "json_object"},
+                                "messages": [{"role": "system", "content": prompt}, *_openai_messages(messages)]}
+        headers = {"authorization": f"Bearer {self.key}"} if self.key and self.key != "none" else {}
+        t0 = time.perf_counter()
+        r = self._post(body, headers)
+        if r.status_code == 400 and "response_format" in r.text:
+            body.pop("response_format")  # some compatible servers don't support JSON mode; the prompt still asks for JSON
+            r = self._post(body, headers)
+        if r.status_code >= 400:
+            raise ProviderError(f"{self.name} HTTP {r.status_code}: {r.text[:300]}", retryable=r.status_code in (408, 429, 500, 502, 503, 504))
+        try:
+            j = r.json()
+            text = j["choices"][0]["message"].get("content") or ""
+            decision = json.loads(_extract_json(text))
+        except (ValueError, TypeError, KeyError, IndexError) as e:
+            raise ProviderError(f"{self.name} returned invalid structured output", retryable=True) from e
+        usage = j.get("usage") or {}
+        return _decision_turn(self.name, decision, int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0),
+                              str(j.get("model") or model), t0)
+
+    def _post(self, body: dict, headers: dict):
+        try:
+            return httpx.post(f"{self.base_url}/chat/completions", headers=headers, json=body, timeout=self.timeout)
+        except httpx.HTTPError as e:
+            raise ProviderError(f"{self.name} transport error: {type(e).__name__}") from e
+
+
+def _extract_json(text: str) -> str:
+    t = text.strip()
+    if t.startswith("```"):
+        t = t.split("\n", 1)[1] if "\n" in t else t
+        t = t.rsplit("```", 1)[0]
+    a, b = t.find("{"), t.rfind("}")
+    return t[a:b + 1] if a != -1 and b > a else t
+
+
+GEMINI_OPENAI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+
+def build(provider: str, key: str | None, timeout: int = 120, base_url: str | None = None):
+    if provider == "gemini" and key:
+        return OpenAICompatComputer("gemini", GEMINI_OPENAI_BASE, key, timeout=timeout)
+    if provider == "custom" and base_url:
+        return OpenAICompatComputer("custom", base_url, key or "none", timeout=timeout)
     if provider == "local_fixture":
         return FixtureComputer()
     if provider == "anthropic" and key:
@@ -467,4 +553,4 @@ def build(provider: str, key: str | None, timeout: int = 120):
     return None
 
 
-SUPPORTED_PROVIDERS = ("ollama", "openai", "anthropic", "local_fixture")
+SUPPORTED_PROVIDERS = ("ollama", "openai", "anthropic", "gemini", "custom", "local_fixture")

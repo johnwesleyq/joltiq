@@ -48,6 +48,7 @@ CAPABILITIES: dict[str, dict[str, bool]] = {
     "anthropic": {"tools": True, "vision": True, "structured": True},
     "gemini": {"tools": True, "vision": True, "structured": True},
     "ollama": {"tools": True, "vision": True, "structured": True},
+    "custom": {"tools": True, "vision": True, "structured": True},
     "local_fixture": {"tools": True, "vision": False, "structured": True},
 }
 
@@ -55,8 +56,11 @@ DEFAULT_MODELS: dict[str, dict[str, str]] = {
     # Model ids are tenant-configurable in Admin → Models; these are starting defaults only.
     "openai": {"default": "gpt-4.1-mini", "planning": "gpt-4.1", "vision": "gpt-4.1", "computer_use": "gpt-6.1-terra"},
     "anthropic": {"default": "claude-sonnet-5-5", "planning": "claude-opus-5-5", "vision": "claude-sonnet-5-5", "computer_use": "claude-sonnet-5-5"},
-    "gemini": {"default": "gemini-2.5-flash", "planning": "gemini-2.5-pro", "vision": "gemini-2.5-flash"},
+    "gemini": {"default": "gemini-2.5-flash", "planning": "gemini-2.5-pro", "vision": "gemini-2.5-flash", "computer_use": "gemini-2.5-flash"},
     "ollama": {"default": "gemma3:4b", "vision": "gemma3:4b", "computer_use": "gemma3:4b"},
+    # Any OpenAI-compatible API (OpenRouter, Groq, Mistral, xAI, DeepSeek, Together, Azure OpenAI, LM Studio, vLLM...).
+    # The tenant sets models["base_url"] and models["default"] in Admin -> AI models.
+    "custom": {"default": ""},
     "local_fixture": {"default": "local-rules-v1"},
 }
 
@@ -278,7 +282,13 @@ class OllamaProvider:
                            self.name, True, int((time.perf_counter() - t0) * 1000))
 
 
-def build(provider: str, key: str | None, timeout: int = 60):
+def build(provider: str, key: str | None, timeout: int = 60, base_url: str | None = None):
+    if provider == "custom":
+        if not base_url:
+            return None
+        p = OpenAIProvider(key or "none", base_url=base_url.rstrip("/"), timeout=timeout)
+        p.name = "custom"
+        return p
     if provider == "local_fixture":
         from .fixture import LocalFixtureProvider
 
@@ -293,8 +303,8 @@ def build(provider: str, key: str | None, timeout: int = 60):
     return {"openai": OpenAIProvider, "anthropic": AnthropicProvider, "gemini": GeminiProvider}[provider](key, timeout=timeout)
 
 
-def test_connectivity(provider: str, key: str, model: str) -> tuple[bool, str]:
-    p = build(provider, key, timeout=20)
+def test_connectivity(provider: str, key: str, model: str, base_url: str | None = None) -> tuple[bool, str]:
+    p = build(provider, key, timeout=20, base_url=base_url)
     if p is None:
         return False, "no key"
     try:
