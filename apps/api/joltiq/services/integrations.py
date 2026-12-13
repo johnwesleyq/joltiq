@@ -434,7 +434,7 @@ def on_ticket_event(db: Session, t: Ticket, kind: str, data: dict) -> None:
 
 
 def _push_zendesk(db: Session, t: Ticket, kind: str, data: dict) -> None:
-    ext = t.external_ref.split(":", 1)[1]
+    ext = (t.external_ref or "").split(":", 1)[1]
     for integ in db.execute(select(Integration).where(Integration.kind == "zendesk", Integration.status == "connected")).scalars():
         if kind == "comment" and integ.config.get("push_notes", True):
             queue_sync(db, integ, "push", "note", str(t.id), {"external_id": ext, "body": data["body"], "private": data.get("internal", True)},
@@ -448,7 +448,7 @@ def _push_mail(db: Session, t: Ticket, kind: str, data: dict) -> None:
     """Email public replies to the customer from the mailbox the ticket arrived in. Internal notes never leave."""
     if kind != "comment" or data.get("internal", True):
         return
-    parts = t.external_ref.split(":", 2)
+    parts = (t.external_ref or "").split(":", 2)
     try:
         integ = db.get(Integration, uuid.UUID(parts[1]))
     except (ValueError, IndexError):

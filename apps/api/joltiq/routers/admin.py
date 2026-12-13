@@ -155,8 +155,8 @@ def test_provider(provider: str, ctx: Ctx = Depends(perm("models.manage"))):
         if not c.enabled or not base or not model:
             c.last_test_ok, c.last_test_error = False, "Enable it and set the API base URL and model first"
             return {"ok": False, "detail": c.last_test_error}
-        key = provider_credentials(ctx.db, ctx.org_id, provider, require_tenant_data_approval=False) or ""
-        ok, detail = test_connectivity(provider, key, model, base_url=base)
+        custom_key = provider_credentials(ctx.db, ctx.org_id, provider, require_tenant_data_approval=False) or ""
+        ok, detail = test_connectivity(provider, custom_key, model, base_url=base)
         c.last_test_at, c.last_test_ok, c.last_test_error = utcnow(), ok, None if ok else detail
         return {"ok": ok, "detail": detail}
     key = provider_credentials(ctx.db, ctx.org_id, provider, require_tenant_data_approval=False) if c.enabled else None

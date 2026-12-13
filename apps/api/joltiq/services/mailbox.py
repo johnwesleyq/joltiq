@@ -333,7 +333,7 @@ def poll(db: Session, integ: Integration) -> dict:
     own = (integ.config.get("address") or "").lower()
     created = commented = skipped = 0
     for mid, raw in b.unread():
-        msg = email.message_from_bytes(raw, policy=email.policy.default)
+        msg = email.message_from_bytes(raw, policy=email.policy.default)  # type: ignore[arg-type]
         if is_automated(msg, own):
             skipped += 1
         else:
