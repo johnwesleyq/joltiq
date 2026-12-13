@@ -29,6 +29,7 @@ from .services import (  # noqa: F401 - register handlers
     retention,
 )
 from .services.jobs import Worker, enqueue, handler
+from .services.knowledge import mining  # noqa: F401 - register knowledge.mine_articles
 
 log = logging.getLogger("joltiq.worker")
 

@@ -70,6 +70,27 @@ async def bulk_import(file: UploadFile = File(...), kind: str = Form("tickets"),
     return r.as_dict()
 
 
+class MineIn(BaseModel):
+    min_group: int = Field(default=3, ge=2, le=50)
+    max_articles: int = Field(default=20, ge=1, le=100)
+
+
+@router.post("/articles/from-past-tickets", status_code=202)
+def draft_articles_from_tickets(body: MineIn, ctx: Ctx = Depends(perm("knowledge.write"))):
+    """Group resolved past tickets by recurring issue and draft one article per issue, for human review (background job)."""
+    from ..services.jobs import enqueue
+    from ..services.knowledge import mining
+
+    n = len(mining.collect_sources(ctx.db, ctx.org_id))
+    if n < body.min_group:
+        raise AppError(f"Need at least {body.min_group} resolved past tickets with a recorded fix (found {n}). "
+                       "Import past tickets or connect Zendesk, Freshdesk or a support mailbox first.", code="not_enough_data")
+    enqueue(ctx.db, "knowledge.mine_articles", {"org_id": str(ctx.org_id), "user_id": str(ctx.p.user_id) if ctx.p.user_id else None,
+                                                      "min_group": body.min_group, "max_articles": body.max_articles},
+                  org_id=ctx.org_id, dedupe_key=f"kmine:{ctx.org_id}:{uuid.uuid4().hex[:8]}")
+    return {"queued": True, "sources": n}
+
+
 class UrlIn(BaseModel):
     url: HttpUrl
     title: str | None = Field(default=None, max_length=300)
