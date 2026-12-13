@@ -74,7 +74,7 @@ def sync(iid: uuid.UUID, ctx: Ctx = Depends(perm("integrations.manage"))):
 
     prefix = {"freshdesk": "fd", "zendesk": "zd", "mailbox": "mail"}[i.kind]
     sj = svc.queue_sync(ctx.db, i, "pull", "mail" if i.kind == "mailbox" else "tickets", None, {},
-                        f"{prefix}-pull:{i.id}:{utcnow().strftime('%Y%m%d%H%M')}")
+                        f"{prefix}-pull:{i.id}:manual:{utcnow().strftime('%Y%m%d%H%M%S%f')}")
     return {"queued": sj is not None, "sync_job_id": str(sj.id) if sj else None}
 
 
