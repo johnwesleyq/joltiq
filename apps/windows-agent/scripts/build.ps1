@@ -94,6 +94,9 @@ if ($Sign) {
 }
 
 Write-Host "== MSI (WiX v5)" -ForegroundColor Cyan
+# WiX's incremental build keeps the previous version's intermediates in obj/; a second build with a different
+# ProductVersion then skips linking and fails to copy the new MSI. Always link the installer from scratch.
+foreach ($stale in @("$root\installer\obj", "$root\installer\bin")) { if (Test-Path $stale) { Remove-Item -Recurse -Force $stale } }
 Invoke-CheckedDotnet "build MSI" @("build", "$root\installer\JoltIQ.Installer.wixproj", "-c", "Release", "-warnaserror", "-p:ProductVersion=$Version", "-p:PublishDir=$out\publish\", "-p:Distribution=$Distribution", "-o", $out, "--nologo") "build-msi.log"
 $msis = @(Get-ChildItem $out -Filter *.msi)
 if ($msis.Count -ne 1) { throw "Expected exactly one MSI in $out; found $($msis.Count)." }
