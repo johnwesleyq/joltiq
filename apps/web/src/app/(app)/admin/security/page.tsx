@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ErrorNote, Loading, PageHead } from "@/components/ui";
 import { api } from "@/lib/api";
 import { useAct, useApi } from "@/lib/hooks";
@@ -27,10 +27,15 @@ export default function OrganizationSecurity() {
   const test = useAct(() => api<{ test_proof: string }>("/admin/security/oidc/test", { json: payload() }));
   const save = useAct(() => api<Provider>("/admin/security/oidc", { method: "PUT", json: { ...payload(), test_proof: proof } }), [["oidc-security"]]);
   const disable = useAct(() => api("/admin/security/oidc/disable", { method: "POST" }), [["oidc-security"]]);
-  useEffect(() => { if (current.data) setForm({ display_name: current.data.display_name, kind: current.data.kind,
-    issuer: current.data.issuer, client_id: current.data.client_id, client_secret: "", scopes: current.data.scopes,
-    domains: current.data.domains.join(", "), default_role: current.data.default_role,
-    jit_provisioning: current.data.jit_provisioning, enforce_sso: current.data.enforce_sso, enabled: current.data.enabled }); }, [current.data]);
+  // Load the saved configuration into the form when it arrives (render-time state adjustment, no effect).
+  const [loaded, setLoaded] = useState<Provider | null | undefined>(undefined);
+  if (current.data !== loaded) {
+    setLoaded(current.data);
+    if (current.data) setForm({ display_name: current.data.display_name, kind: current.data.kind,
+      issuer: current.data.issuer, client_id: current.data.client_id, client_secret: "", scopes: current.data.scopes,
+      domains: current.data.domains.join(", "), default_role: current.data.default_role,
+      jit_provisioning: current.data.jit_provisioning, enforce_sso: current.data.enforce_sso, enabled: current.data.enabled });
+  }
   if (current.isLoading) return <Loading />;
   const set = <K extends keyof Form>(key: K, value: Form[K]) => { setForm((old) => ({ ...old, [key]: value })); setProof(null); };
   return <div className="max-w-[780px] space-y-6"><PageHead title="Organization security" />
